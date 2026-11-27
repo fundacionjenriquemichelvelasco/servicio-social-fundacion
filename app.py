@@ -162,6 +162,39 @@ if st.session_state["usuario_rol"] is None:
         if not grupos_lista:
             st.warning("⚠️ No hay grupos activos registrados por la administración.")
         else:
+            st.info("📅 **Disponibilidad de Horario:** Además de tus datos y FODA, selecciona tu modalidad y los días/horas en los que asistirás normalmente.")
+            
+            # Selector fuera del form para que la interfaz reaccione dinámicamente a la modalidad
+            modalidad_sel = st.selectbox(
+                "Modalidad de Servicio Social*",
+                [
+                    "Semestral Presencial (1 visita de 4 hrs a la semana)",
+                    "Semestral Presencial (2 visitas de 2 hrs a la semana)",
+                    "Intensivo Verano / Invierno (Varios días / horas)",
+                    "Modalidad Virtual (Sin visita presencial fija)"
+                ]
+            )
+
+            dias_opciones = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+            horarios_elegidos = []
+
+            if "Virtual" not in modalidad_sel:
+                st.write("**Selecciona tus días y rangos de horario (Horario de instalaciones: 08:00 a 18:00 hrs):**")
+                dias_sel = st.multiselect("Días de asistencia*", dias_opciones)
+                
+                for dia in dias_sel:
+                    c_d1, c_d2, c_d3 = st.columns([1, 1, 1])
+                    with c_d1:
+                        st.markdown(f"**📌 {dia}**")
+                    with c_d2:
+                        h_ini = st.time_input(f"Entrada ({dia})", value=datetime.time(9, 0), key=f"reg_ini_{dia}")
+                    with c_d3:
+                        # Sugiere +4 hrs si es 1 visita, o +2 hrs en otros casos
+                        hrs_default = 4 if "4 hrs" in modalidad_sel else 2
+                        h_fin_default = datetime.time(min(23, 9 + hrs_default), 0)
+                        h_fin = st.time_input(f"Salida ({dia})", value=h_fin_default, key=f"reg_fin_{dia}")
+                    horarios_elegidos.append((dia, h_ini, h_fin))
+
             with st.form("form_registro", clear_on_submit=True):
                 col1, col2 = st.columns(2)
                 with col1:
@@ -174,11 +207,15 @@ if st.session_state["usuario_rol"] is None:
                     grupo_auto = st.selectbox("Selecciona tu Periodo / Grupo Escolar*", grupos_lista)
                     archivo_foda = st.file_uploader("Subir FODA (Solo PDF)*", type=["pdf"])
 
-                enviado = st.form_submit_button("Completar Registro")
+                enviado = st.form_submit_button("Completar Registro y Guardar Horario")
 
             if enviado:
                 if not matricula or not nombre or not contacto or not correo or not carrera or archivo_foda is None:
                     st.error("Por favor completa todos los campos obligatorios (*).")
+                elif "Virtual" not in modalidad_sel and not horarios_elegidos:
+                    st.error("Por favor selecciona al menos un día y horario de asistencia.")
+                elif any(h_fin <= h_ini for _, h_ini, h_fin in horarios_elegidos):
+                    st.error("La hora de salida debe ser posterior a la hora de entrada en todos los días seleccionados.")
                 else:
                     try:
                         mat_limpia = limpiar_texto(matricula.strip())
@@ -202,7 +239,7 @@ if st.session_state["usuario_rol"] is None:
 
                         id_alumno = res_alumno.data[0]["id_alumno"]
 
-                        supabase.table("servicio_social").insert({
+                        res_serv = supabase.table("servicio_social").insert({
                             "id_alumno": id_alumno,
                             "periodo": grupo_auto,
                             "anio": datetime.datetime.now().year,
@@ -212,7 +249,30 @@ if st.session_state["usuario_rol"] is None:
                             "estado": "En Proceso"
                         }).execute()
 
-                        st.success("✅ Registro completado exitosamente.")
+                        id_servicio_nuevo = res_serv.data[0]["id_servicio"]
+
+                        # Guardar los bloques de horario seleccionados
+                        if "Virtual" in modalidad_sel:
+                            supabase.table("horarios_servicio").insert({
+                                "id_servicio": id_servicio_nuevo,
+                                "id_alumno": id_alumno,
+                                "modalidad": modalidad_sel,
+                                "dia_semana": "Virtual",
+                                "hora_inicio": "00:00:00",
+                                "hora_fin": "00:00:00"
+                            }).execute()
+                        else:
+                            for dia, h_ini, h_fin in horarios_elegidos:
+                                supabase.table("horarios_servicio").insert({
+                                    "id_servicio": id_servicio_nuevo,
+                                    "id_alumno": id_alumno,
+                                    "modalidad": modalidad_sel,
+                                    "dia_semana": dia,
+                                    "hora_inicio": h_ini.strftime("%H:%M:%S"),
+                                    "hora_fin": h_fin.strftime("%H:%M:%S")
+                                }).execute()
+
+                        st.success("✅ Registro y horario guardados exitosamente.")
                     except Exception as e:
                         st.error(f"Error durante el registro: {e}")
 
@@ -491,9 +551,10 @@ elif st.session_state["usuario_rol"] == "admin":
         grupo_activo = None
         st.warning("⚠️ Crea un grupo de trabajo en la pestaña 'Configuración y Grupos'.")
 
-    tab_a1, tab_a2, tab_a3 = st.tabs([
+    tab_a1, tab_a2, tab_a3, tab_a4 = st.tabs([
         "Alumnos y Expediente", 
         "Asistencias y Revisiones de Tareas", 
+        "📅 Calendario de Horarios",
         "⚙️ Generar Código y Configuración"
     ])
 
@@ -722,14 +783,126 @@ elif st.session_state["usuario_rol"] == "admin":
                             st.divider()
                     else:
                         st.warning("Ningún alumno ha subido respuesta para esta tarea aún.")
-
     # ---------------------------------------------------------
-    # TAB ADMIN 3: GENERADOR DE CÓDIGO DE 10 MIN Y TAREAS
+    # TAB ADMIN 3: CALENDARIO SEMANAL DE HORARIOS
     # ---------------------------------------------------------
     with tab_a3:
+        if grupo_activo:
+            st.subheader(f"📅 Agenda Semanal de Instalaciones - {grupo_activo}")
+            st.write("Visualiza qué estudiantes asisten cada día y modifica horarios si te reportan un cambio repentino.")
+
+            # Obtener todos los horarios vinculados al grupo activo
+            res_horarios = supabase.table("horarios_servicio").select(
+                "id_horario, id_servicio, id_alumno, modalidad, dia_semana, hora_inicio, hora_fin, alumnos(matricula, nombre), servicio_social!inner(grupo_semestre, estado)"
+            ).eq("servicio_social.grupo_semestre", grupo_activo).execute()
+
+            dias_semana_cols = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+            
+            # Filtrar solo alumnos activos ("En Proceso") para el calendario operativo
+            registros_activos = [
+                h for h in (res_horarios.data or [])
+                if (h.get("servicio_social") or {}).get("estado") == "En Proceso"
+            ]
+
+            # --- VISTA TIPO GOOGLE CALENDAR (COLUMNAS POR DÍA) ---
+            cols_cal = st.columns(len(dias_semana_cols))
+            for idx, dia_nombre in enumerate(dias_semana_cols):
+                with cols_cal[idx]:
+                    st.markdown(f"### {dia_nombre}")
+                    eventos_dia = [h for h in registros_activos if h.get("dia_semana") == dia_nombre]
+                    # Ordenar cronológicamente por hora de entrada
+                    eventos_dia.sort(key=lambda x: x.get("hora_inicio", "00:00"))
+
+                    if not eventos_dia:
+                        st.caption("Sin visitas programadas")
+                    else:
+                        for ev in eventos_dia:
+                            al_ev = ev.get("alumnos") or {}
+                            h_ini_str = str(ev.get("hora_inicio", ""))[:5]
+                            h_fin_str = str(ev.get("hora_fin", ""))[:5]
+                            st.info(f"🕒 **{h_ini_str} - {h_fin_str}**\n\n👤 {al_ev.get('nombre', '##')}\n\n`{al_ev.get('matricula', '')}`")
+
+            # Mostrar también quiénes están en Modalidad Virtual
+            virtuales = [h for h in registros_activos if h.get("dia_semana") == "Virtual"]
+            if virtuales:
+                st.markdown("---")
+                st.write("💻 **Estudiantes en Modalidad Virtual (Sin visita fija):**")
+                for v in virtuales:
+                    al_v = v.get("alumnos") or {}
+                    st.write(f"- **{al_v.get('nombre')}** (`{al_v.get('matricula')}`) — {v.get('modalidad')}")
+
+            # --- EDITOR DE HORARIOS POR CAMBIO REPENTINO ---
+            st.markdown("---")
+            st.subheader("✏️ Reprogramar Horario de un Estudiante (Cambios Repentinos)")
+            
+            res_al_grp = supabase.table("servicio_social").select(
+                "id_servicio, id_alumno, estado, alumnos(id_alumno, matricula, nombre)"
+            ).eq("grupo_semestre", grupo_activo).eq("estado", "En Proceso").execute()
+
+            if res_al_grp.data:
+                mapa_al_hor = {
+                    f"{(a.get('alumnos') or {}).get('matricula')} - {(a.get('alumnos') or {}).get('nombre')}": a
+                    for a in res_al_grp.data
+                }
+                al_hor_sel = st.selectbox("Selecciona el estudiante a modificar:", list(mapa_al_hor.keys()), key="sel_edit_hor")
+                obj_al_hor = mapa_al_hor[al_hor_sel]
+
+                nuevos_dias = st.multiselect("Nuevos días asignados:", dias_semana_cols, key="ms_edit_dias")
+                nueva_mod = st.selectbox(
+                    "Modalidad:",
+                    [
+                        "Semestral Presencial (1 visita de 4 hrs a la semana)",
+                        "Semestral Presencial (2 visitas de 2 hrs a la semana)",
+                        "Intensivo Verano / Invierno (Varios días / horas)",
+                        "Modalidad Virtual (Sin visita presencial fija)"
+                    ],
+                    key="sb_edit_mod"
+                )
+
+                nuevos_bloques = []
+                if "Virtual" not in nueva_mod:
+                    for d_ed in nuevos_dias:
+                        ce1, ce2, ce3 = st.columns(3)
+                        with ce1:
+                            st.write(f"**{d_ed}**")
+                        with ce2:
+                            hi_ed = st.time_input(f"Entrada ({d_ed})", value=datetime.time(9, 0), key=f"ed_ini_{d_ed}")
+                        with ce3:
+                            hf_ed = st.time_input(f"Salida ({d_ed})", value=datetime.time(13, 0), key=f"ed_fin_{d_ed}")
+                        nuevos_bloques.append((d_ed, hi_ed, hf_ed))
+
+                if st.button("💾 Actualizar Horario del Estudiante"):
+                    # Borrar horario anterior del servicio y guardar el nuevo
+                    supabase.table("horarios_servicio").delete().eq("id_servicio", obj_al_hor["id_servicio"]).execute()
+
+                    if "Virtual" in nueva_mod:
+                        supabase.table("horarios_servicio").insert({
+                            "id_servicio": obj_al_hor["id_servicio"],
+                            "id_alumno": obj_al_hor["id_alumno"],
+                            "modalidad": nueva_mod,
+                            "dia_semana": "Virtual",
+                            "hora_inicio": "00:00:00",
+                            "hora_fin": "00:00:00"
+                        }).execute()
+                    else:
+                        for d_ed, hi_ed, hf_ed in nuevos_bloques:
+                            supabase.table("horarios_servicio").insert({
+                                "id_servicio": obj_al_hor["id_servicio"],
+                                "id_alumno": obj_al_hor["id_alumno"],
+                                "modalidad": nueva_mod,
+                                "dia_semana": d_ed,
+                                "hora_inicio": hi_ed.strftime("%H:%M:%S"),
+                                "hora_fin": hf_ed.strftime("%H:%M:%S")
+                            }).execute()
+
+                    st.success("✅ Horario actualizado en el calendario.")
+                    st.rerun()
+    # ---------------------------------------------------------
+    # TAB ADMIN 4: GENERADOR DE CÓDIGO DE 10 MIN Y TAREAS
+    # ---------------------------------------------------------
+    with tab_a4:
         st.subheader("🔑 Generador de Código de 10 Minutos y Tareas")
         
-        # --- GENERADOR DE CÓDIGOS DE 10 MINUTOS ---
         st.markdown("### ⏱️ Código de Asistencia Dinámico (Expira en 10 minutos)")
         
         col_c1, col_c2 = st.columns([2, 1])
@@ -766,7 +939,6 @@ elif st.session_state["usuario_rol"] == "admin":
 
         st.markdown("---")
 
-        # --- GESTIÓN DE GRUPOS Y TAREAS ---
         col_g1, col_g2 = st.columns(2)
         
         with col_g1:
