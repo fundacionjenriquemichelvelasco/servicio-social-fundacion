@@ -875,7 +875,7 @@ elif st.session_state["usuario_rol"] == "admin":
                             hf_ed = st.time_input(f"Salida ({d_ed})", value=datetime.time(13, 0), key=f"ed_fin_{d_ed}")
                         nuevos_bloques.append((d_ed, hi_ed, hf_ed))
 
-                    if st.button("💾 Actualizar Horario del Estudiante"):
+                if st.button("💾 Actualizar Horario del Estudiante"):
                     hora_apertura = datetime.time(9, 0)
                     hora_cierre = datetime.time(17, 0)
 
