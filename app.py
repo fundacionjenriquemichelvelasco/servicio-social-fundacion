@@ -208,7 +208,7 @@ if st.session_state["usuario_rol"] is None:
 
                 enviado = st.form_submit_button("Completar Registro y Guardar Horario")
 
-                if enviado:
+            if enviado:
                 hora_apertura = datetime.time(9, 0)
                 hora_cierre = datetime.time(17, 0)
 
