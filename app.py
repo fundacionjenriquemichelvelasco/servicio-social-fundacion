@@ -175,11 +175,11 @@ if st.session_state["usuario_rol"] is None:
                 ]
             )
 
-            dias_opciones = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+            dias_opciones = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]
             horarios_elegidos = []
 
             if "Virtual" not in modalidad_sel:
-                st.write("**Selecciona tus días y rangos de horario (Horario de instalaciones: 08:00 a 18:00 hrs):**")
+                st.write("**Selecciona tus días y rangos de horario (Horario de instalaciones: Lunes a Viernes de 09:00 a 17:00 hrs):**")
                 dias_sel = st.multiselect("Días de asistencia*", dias_opciones)
                 
                 for dia in dias_sel:
@@ -189,9 +189,8 @@ if st.session_state["usuario_rol"] is None:
                     with c_d2:
                         h_ini = st.time_input(f"Entrada ({dia})", value=datetime.time(9, 0), key=f"reg_ini_{dia}")
                     with c_d3:
-                        # Sugiere +4 hrs si es 1 visita, o +2 hrs en otros casos
                         hrs_default = 4 if "4 hrs" in modalidad_sel else 2
-                        h_fin_default = datetime.time(min(23, 9 + hrs_default), 0)
+                        h_fin_default = datetime.time(min(17, 9 + hrs_default), 0)
                         h_fin = st.time_input(f"Salida ({dia})", value=h_fin_default, key=f"reg_fin_{dia}")
                     horarios_elegidos.append((dia, h_ini, h_fin))
 
@@ -209,13 +208,18 @@ if st.session_state["usuario_rol"] is None:
 
                 enviado = st.form_submit_button("Completar Registro y Guardar Horario")
 
-            if enviado:
+                if enviado:
+                hora_apertura = datetime.time(9, 0)
+                hora_cierre = datetime.time(17, 0)
+
                 if not matricula or not nombre or not contacto or not correo or not carrera or archivo_foda is None:
                     st.error("Por favor completa todos los campos obligatorios (*).")
                 elif "Virtual" not in modalidad_sel and not horarios_elegidos:
                     st.error("Por favor selecciona al menos un día y horario de asistencia.")
                 elif any(h_fin <= h_ini for _, h_ini, h_fin in horarios_elegidos):
                     st.error("La hora de salida debe ser posterior a la hora de entrada en todos los días seleccionados.")
+                elif any(h_ini < hora_apertura or h_fin > hora_cierre for _, h_ini, h_fin in horarios_elegidos):
+                    st.error("⚠️ Las instalaciones solo abren de 09:00 a 17:00 hrs (9:00 AM a 5:00 PM). Ajusta tu horario dentro de ese rango.")
                 else:
                     try:
                         mat_limpia = limpiar_texto(matricula.strip())
@@ -796,7 +800,7 @@ elif st.session_state["usuario_rol"] == "admin":
                 "id_horario, id_servicio, id_alumno, modalidad, dia_semana, hora_inicio, hora_fin, alumnos(matricula, nombre), servicio_social!inner(grupo_semestre, estado)"
             ).eq("servicio_social.grupo_semestre", grupo_activo).execute()
 
-            dias_semana_cols = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+            dias_semana_cols = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]
             
             # Filtrar solo alumnos activos ("En Proceso") para el calendario operativo
             registros_activos = [
@@ -871,32 +875,42 @@ elif st.session_state["usuario_rol"] == "admin":
                             hf_ed = st.time_input(f"Salida ({d_ed})", value=datetime.time(13, 0), key=f"ed_fin_{d_ed}")
                         nuevos_bloques.append((d_ed, hi_ed, hf_ed))
 
-                if st.button("💾 Actualizar Horario del Estudiante"):
-                    # Borrar horario anterior del servicio y guardar el nuevo
-                    supabase.table("horarios_servicio").delete().eq("id_servicio", obj_al_hor["id_servicio"]).execute()
+                    if st.button("💾 Actualizar Horario del Estudiante"):
+                    hora_apertura = datetime.time(9, 0)
+                    hora_cierre = datetime.time(17, 0)
 
-                    if "Virtual" in nueva_mod:
-                        supabase.table("horarios_servicio").insert({
-                            "id_servicio": obj_al_hor["id_servicio"],
-                            "id_alumno": obj_al_hor["id_alumno"],
-                            "modalidad": nueva_mod,
-                            "dia_semana": "Virtual",
-                            "hora_inicio": "00:00:00",
-                            "hora_fin": "00:00:00"
-                        }).execute()
+                    if "Virtual" not in nueva_mod and not nuevos_bloques:
+                        st.error("Selecciona al menos un día de asistencia.")
+                    elif any(hf <= hi for _, hi, hf in nuevos_bloques):
+                        st.error("La hora de salida debe ser posterior a la de entrada.")
+                    elif any(hi < hora_apertura or hf > hora_cierre for _, hi, hf in nuevos_bloques):
+                        st.error("⚠️ El horario debe estar entre las 09:00 y las 17:00 hrs.")
                     else:
-                        for d_ed, hi_ed, hf_ed in nuevos_bloques:
+                        # Borrar horario anterior del servicio y guardar el nuevo
+                        supabase.table("horarios_servicio").delete().eq("id_servicio", obj_al_hor["id_servicio"]).execute()
+
+                        if "Virtual" in nueva_mod:
                             supabase.table("horarios_servicio").insert({
                                 "id_servicio": obj_al_hor["id_servicio"],
                                 "id_alumno": obj_al_hor["id_alumno"],
                                 "modalidad": nueva_mod,
-                                "dia_semana": d_ed,
-                                "hora_inicio": hi_ed.strftime("%H:%M:%S"),
-                                "hora_fin": hf_ed.strftime("%H:%M:%S")
+                                "dia_semana": "Virtual",
+                                "hora_inicio": "00:00:00",
+                                "hora_fin": "00:00:00"
                             }).execute()
+                        else:
+                            for d_ed, hi_ed, hf_ed in nuevos_bloques:
+                                supabase.table("horarios_servicio").insert({
+                                    "id_servicio": obj_al_hor["id_servicio"],
+                                    "id_alumno": obj_al_hor["id_alumno"],
+                                    "modalidad": nueva_mod,
+                                    "dia_semana": d_ed,
+                                    "hora_inicio": hi_ed.strftime("%H:%M:%S"),
+                                    "hora_fin": hf_ed.strftime("%H:%M:%S")
+                                }).execute()
 
-                    st.success("✅ Horario actualizado en el calendario.")
-                    st.rerun()
+                        st.success("✅ Horario actualizado en el calendario.")
+                        st.rerun()
     # ---------------------------------------------------------
     # TAB ADMIN 4: GENERADOR DE CÓDIGO DE 10 MIN Y TAREAS
     # ---------------------------------------------------------
