@@ -151,35 +151,42 @@ if st.session_state["usuario_rol"] is None:
 
     with tab_registro:
         st.subheader("Registro Inicial de Alumnos")
-        grupos_lista = []
+        grupos_data = []
         try:
-            res_grp = supabase.table("grupos").select("nombre_grupo").eq("estado_grupo", "En Proceso").order("nombre_grupo").execute()
+            res_grp = supabase.table("grupos").select("*").eq("estado_grupo", "En Proceso").order("nombre_grupo").execute()
             if res_grp.data:
-                grupos_lista = [g["nombre_grupo"] for g in res_grp.data]
+                grupos_data = res_grp.data
         except Exception:
-            grupos_lista = []
+            grupos_data = []
 
-        if not grupos_lista:
+        if not grupos_data:
             st.warning("⚠️ No hay grupos activos registrados por la administración.")
         else:
-            st.info("📅 **Disponibilidad de Horario:** Además de tus datos y FODA, selecciona tu modalidad y los días/horas en los que asistirás normalmente.")
+            mapa_grupos = {g["nombre_grupo"]: g for g in grupos_data}
             
-            # Selector fuera del form para que la interfaz reaccione dinámicamente a la modalidad
-            modalidad_sel = st.selectbox(
-                "Modalidad de Servicio Social*",
-                [
-                    "Semestral Presencial (1 visita de 4 hrs a la semana)",
-                    "Semestral Presencial (2 visitas de 2 hrs a la semana)",
-                    "Intensivo Verano / Invierno (Varios días / horas)",
-                    "Modalidad Virtual (Sin visita presencial fija)"
-                ]
-            )
+            # 1. El estudiante elige primero el grupo disponible
+            grupo_auto = st.selectbox("1. Selecciona tu Periodo / Grupo Escolar*", list(mapa_grupos.keys()))
+            info_grupo = mapa_grupos[grupo_auto]
+
+            tipo_p = info_grupo.get("tipo_periodo") or "Semestre"
+            f_ini_g = info_grupo.get("fecha_inicio") or "Por definir"
+            f_fin_g = info_grupo.get("fecha_fin") or "Por definir"
+            
+            st.info(f"📌 **Periodo {tipo_p}** | Vigencia del servicio: **{f_ini_g}** al **{f_fin_g}**")
+
+            # 2. Cargar únicamente las modalidades que la administradora habilitó para este grupo
+            opciones_raw = info_grupo.get("opciones_permitidas") or ""
+            lista_modalidades = [op.strip() for op in opciones_raw.split(",") if op.strip()]
+            if not lista_modalidades:
+                lista_modalidades = ["Semestral Presencial (1 visita de 4 hrs a la semana)"]
+
+            modalidad_sel = st.selectbox("2. Elige tu modalidad de asistencia disponible*", lista_modalidades)
 
             dias_opciones = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]
             horarios_elegidos = []
 
             if "Virtual" not in modalidad_sel:
-                st.write("**Selecciona tus días y rangos de horario (Horario de instalaciones: Lunes a Viernes de 09:00 a 17:00 hrs):**")
+                st.write("**3. Selecciona tus días y rangos de horario (Instalaciones: Lunes a Viernes de 09:00 a 17:00 hrs):**")
                 dias_sel = st.multiselect("Días de asistencia*", dias_opciones)
                 
                 for dia in dias_sel:
@@ -195,15 +202,15 @@ if st.session_state["usuario_rol"] is None:
                     horarios_elegidos.append((dia, h_ini, h_fin))
 
             with st.form("form_registro", clear_on_submit=True):
+                st.write("**4. Datos Personales y FODA:**")
                 col1, col2 = st.columns(2)
                 with col1:
                     matricula = st.text_input("Matrícula / Código escolar*")
                     nombre = st.text_input("Nombre completo*")
                     contacto = st.text_input("Teléfono de contacto*")
-                    correo = st.text_input("Correo electrónico*")
                 with col2:
+                    correo = st.text_input("Correo electrónico*")
                     carrera = st.text_input("Carrera / Licenciatura*")
-                    grupo_auto = st.selectbox("Selecciona tu Periodo / Grupo Escolar*", grupos_lista)
                     archivo_foda = st.file_uploader("Subir FODA (Solo PDF)*", type=["pdf"])
 
                 enviado = st.form_submit_button("Completar Registro y Guardar Horario")
@@ -255,7 +262,6 @@ if st.session_state["usuario_rol"] is None:
 
                         id_servicio_nuevo = res_serv.data[0]["id_servicio"]
 
-                        # Guardar los bloques de horario seleccionados
                         if "Virtual" in modalidad_sel:
                             supabase.table("horarios_servicio").insert({
                                 "id_servicio": id_servicio_nuevo,
@@ -956,20 +962,89 @@ elif st.session_state["usuario_rol"] == "admin":
         col_g1, col_g2 = st.columns(2)
         
         with col_g1:
-            st.write("### Crear Grupo / Cerrar Semestre")
-            nuevo_grp = st.text_input("Nombre del Nuevo Grupo (Ej. Semestre 2026-2)")
-            if st.button("Crear Grupo"):
-                if nuevo_grp.strip():
-                    supabase.table("grupos").insert({"nombre_grupo": nuevo_grp.strip(), "estado_grupo": "En Proceso"}).execute()
-                    st.success("Grupo creado.")
+            st.write("### Configurar y Crear Nuevo Grupo")
+            
+            TODAS_MODALIDADES = [
+                "Semestral Presencial (1 visita de 4 hrs a la semana)",
+                "Semestral Presencial (2 visitas de 2 hrs a la semana)",
+                "Intensivo Verano / Invierno (Varios días / horas)",
+                "Modalidad Virtual (Sin visita presencial fija)"
+            ]
+
+            nuevo_grp = st.text_input("Nombre del Grupo (Ej. Verano 2027 o Semestre 2027-1)")
+            tipo_periodo_nuevo = st.selectbox("Tipo de Periodo:", ["Semestre", "Verano", "Invierno"])
+            
+            c_fg1, c_fg2 = st.columns(2)
+            with c_fg1:
+                f_ini_grp = st.date_input("Fecha de inicio del servicio", value=datetime.date.today())
+            with c_fg2:
+                f_fin_grp = st.date_input("Fecha de fin del servicio", value=datetime.date.today() + datetime.timedelta(days=120))
+
+            # Sugerencia automática según el tipo de periodo elegido
+            default_mods = (
+                TODAS_MODALIDADES[:2] if tipo_periodo_nuevo == "Semestre" 
+                else TODAS_MODALIDADES[2:]
+            )
+            mods_habilitadas = st.multiselect(
+                "Opciones de horario disponibles para los alumnos:",
+                TODAS_MODALIDADES,
+                default=default_mods
+            )
+
+            if st.button("Crear Grupo con esta Configuración"):
+                if not nuevo_grp.strip():
+                    st.error("Escribe un nombre para el grupo.")
+                elif not mods_habilitadas:
+                    st.error("Selecciona al menos una opción de modalidad para los alumnos.")
+                elif f_fin_grp <= f_ini_grp:
+                    st.error("La fecha de fin debe ser posterior a la fecha de inicio.")
+                else:
+                    supabase.table("grupos").insert({
+                        "nombre_grupo": nuevo_grp.strip(),
+                        "estado_grupo": "En Proceso",
+                        "tipo_periodo": tipo_periodo_nuevo,
+                        "fecha_inicio": str(f_ini_grp),
+                        "fecha_fin": str(f_fin_grp),
+                        "opciones_permitidas": ", ".join(mods_habilitadas)
+                    }).execute()
+                    st.success(f"Grupo '{nuevo_grp.strip()}' ({tipo_periodo_nuevo}) creado correctamente.")
                     st.rerun()
 
-            st.markdown("---")
-            if grupo_activo and st.button("Marcar Grupo Completo como Concluido"):
-                supabase.table("servicio_social").update({"estado": "Concluido"}).eq("grupo_semestre", grupo_activo).execute()
-                supabase.table("grupos").update({"estado_grupo": "Concluido"}).eq("nombre_grupo", grupo_activo).execute()
-                st.success(f"El grupo '{grupo_activo}' ha sido marcado como Concluido.")
-                st.rerun()
+            if grupo_activo:
+                st.markdown("---")
+                with st.expander(f"✏️ Editar Configuración de '{grupo_activo}'"):
+                    res_g_act = supabase.table("grupos").select("*").eq("nombre_grupo", grupo_activo).execute()
+                    if res_g_act.data:
+                        g_act_obj = res_g_act.data[0]
+                        tipos_p = ["Semestre", "Verano", "Invierno"]
+                        idx_tp = tipos_p.index(g_act_obj.get("tipo_periodo")) if g_act_obj.get("tipo_periodo") in tipos_p else 0
+                        
+                        ed_tipo_p = st.selectbox("Tipo de Periodo:", tipos_p, index=idx_tp, key="ed_tp_grp")
+                        
+                        f_i_prev = datetime.date.fromisoformat(g_act_obj["fecha_inicio"]) if g_act_obj.get("fecha_inicio") else datetime.date.today()
+                        f_f_prev = datetime.date.fromisoformat(g_act_obj["fecha_fin"]) if g_act_obj.get("fecha_fin") else datetime.date.today() + datetime.timedelta(days=120)
+                        
+                        ed_f_ini = st.date_input("Fecha inicio:", value=f_i_prev, key="ed_fi_grp")
+                        ed_f_fin = st.date_input("Fecha fin:", value=f_f_prev, key="ed_ff_grp")
+                        
+                        prev_mods = [m.strip() for m in (g_act_obj.get("opciones_permitidas") or "").split(",") if m.strip() in TODAS_MODALIDADES]
+                        ed_mods = st.multiselect("Modalidades permitidas:", TODAS_MODALIDADES, default=prev_mods or TODAS_MODALIDADES[:2], key="ed_mods_grp")
+
+                        if st.button("Guardar Cambios del Grupo"):
+                            supabase.table("grupos").update({
+                                "tipo_periodo": ed_tipo_p,
+                                "fecha_inicio": str(ed_f_ini),
+                                "fecha_fin": str(ed_f_fin),
+                                "opciones_permitidas": ", ".join(ed_mods)
+                            }).eq("nombre_grupo", grupo_activo).execute()
+                            st.success("Configuración del grupo actualizada.")
+                            st.rerun()
+
+                if st.button("Marcar Grupo Completo como Concluido"):
+                    supabase.table("servicio_social").update({"estado": "Concluido"}).eq("grupo_semestre", grupo_activo).execute()
+                    supabase.table("grupos").update({"estado_grupo": "Concluido"}).eq("nombre_grupo", grupo_activo).execute()
+                    st.success(f"El grupo '{grupo_activo}' ha sido marcado como Concluido.")
+                    st.rerun()
 
         with col_g2:
             st.write("### Gestión y Edición de Tareas")
